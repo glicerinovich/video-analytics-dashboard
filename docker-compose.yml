@@ -1,0 +1,156 @@
+services:
+  # Главный узел имени (хранит структуру файлов)
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    environment:
+      - CLUSTER_NAME=test
+    env_file:
+      - ./hadoop.env
+    ports:
+      - "9870:9870"  # Web UI HDFS
+      - "9000:9000"  # RPC
+    volumes:
+      - hdfs_namenode:/hadoop/dfs/name
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9870"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Узел данных (хранит сами файлы)
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode
+    hostname: localhost  # 🔧 Добавлено: заставляем контейнер представляться как localhost
+    environment:
+      SERVICE_PRECONDITION: "namenode:9870"
+      DFS_DATANODE_HOST_NAME: localhost  # 🔧 Добавлено: явно указываем хостнейм
+    env_file:
+      - ./hadoop.env
+    ports:
+      - "9864:9864"
+      - "50010:50010"  # 🔧 Добавлено: порт для передачи данных
+    volumes:
+      - hdfs_datanode:/hadoop/dfs/data
+    depends_on:
+      - namenode
+    networks:
+      default:
+        aliases:
+          - localhost  # 🔧 Добавлено: алиас для сети
+
+  # Менеджер ресурсов (управляет задачами)
+  resourcemanager:
+    image: bde2020/hadoop-resourcemanager:2.0.0-hadoop3.2.1-java8
+    container_name: resourcemanager
+    environment:
+      SERVICE_PRECONDITION: "namenode:9870 datanode:9864"
+    env_file:
+      - ./hadoop.env
+    ports:
+      - "8088:8088" # Web UI YARN
+    depends_on:
+      - namenode
+      - datanode
+
+  # Узел выполнения задач
+  nodemanager:
+    image: bde2020/hadoop-nodemanager:2.0.0-hadoop3.2.1-java8
+    container_name: nodemanager
+    environment:
+      SERVICE_PRECONDITION: "namenode:9870 datanode:9864 resourcemanager:8088"
+    env_file:
+      - ./hadoop.env
+    ports:
+      - "8042:8042"
+    depends_on:
+      - resourcemanager
+
+  # 🔹 Zookeeper (нужен для Kafka)
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    networks:
+      - default
+
+  # 🔹 Kafka
+  kafka:
+    image: confluentinc/cp-kafka:7.4.0
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    networks:
+      - default
+
+  # 🔹 Spark Master (официальный образ)
+  spark-master:
+    image: bde2020/spark-master:3.2.0-hadoop3.2
+    container_name: spark-master
+    environment:
+      - INIT_DAEMON_STEP=setup_spark
+    ports:
+      - "8080:8080"
+      - "7077:7077"
+
+  spark-worker:
+    image: bde2020/spark-worker:3.2.0-hadoop3.2
+    container_name: spark-worker
+    environment:
+      - SPARK_MASTER=spark://spark-master:7077
+    ports:
+      - "8081:8081"
+    depends_on:
+      - spark-master
+
+  # 🔹 PostgreSQL (хранение метрик)
+  postgres:
+    image: postgres:14
+    container_name: postgres
+    environment:
+      POSTGRES_DB: metrics
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
+    ports:
+      - "5432:5432"
+
+  # 🔹 Grafana (дашборд)
+  grafana:
+    image: grafana/grafana:9.5.0
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ALLOW_EMBEDDING: "true"           # ✅ Обязательно
+      GF_AUTH_ANONYMOUS_ENABLED: "false"            # ✅ Оставляем false!
+      GF_SNAPSHOTS_EXTERNAL_ENABLED: "false"        # ✅ Безопасность
+      GF_DATE_FORMATS_USE_BROWSER_LOCALE: "true"
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana  # 🔹 ПЕРСИСТЕНТНОЕ ХРАНИЛИЩЕ!
+    depends_on:
+      - postgres
+    networks:
+      - default
+
+volumes:
+  hdfs_namenode:
+  hdfs_datanode:
+  grafana_data:
+  postgres_data:

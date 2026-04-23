@@ -1,0 +1,6 @@
+".env.grafana" 
+"video_cam_*.mp4" 
+"video_cam_*.mp4" 
+# Large files excluded 
+video_cam_*.mp4 
+.env.grafana 
